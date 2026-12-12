@@ -1,10 +1,10 @@
 {
   "last_processed_candle": 1797051600,
-  "position_side": null,
+  "position_side": Flat,
   "entry_price": null,
   "contracts": 0,
   "active_sl": null,
   "active_tp1": null,
   "tp1_hit": false,
-  "last_loss_candle": null
+  "last_loss_candle": 0
 }
