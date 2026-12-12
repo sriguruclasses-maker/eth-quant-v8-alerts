@@ -1,0 +1,57 @@
+name: ETH Quant v8 - 30m Telegram Alerts
+
+on:
+  schedule:
+    - cron: '2,32 * * * *'
+  workflow_dispatch:
+    inputs:
+      test_telegram:
+        description: 'Send a test Telegram message?'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  scan-eth-v8:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install --quiet -r requirements.txt
+
+      - name: Send Test Telegram (if requested)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.test_telegram == true }}
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python delta_eth_quant_v8_bot.py --test-telegram
+
+      - name: Run ETH Quant v8 30m Scan
+        env:
+          DELTA_ENV: live
+          DRY_RUN: 'true'
+          ACCOUNT_EQUITY_USD: '10000'
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python delta_eth_quant_v8_bot.py --once
+
+      - name: Save bot state back to repo
+        run: |
+          git config user.name "eth-quant-v8-bot"
+          git config user.email "bot@users.noreply.github.com"
+          if ! git diff --quiet eth_quant_v8_state.json; then
+            git add eth_quant_v8_state.json
+            git commit -m "chore: update v8 candle state [skip ci]"
+            git push
+          fi
