@@ -1,5 +1,5 @@
 {
-  "last_processed_candle": 1797289200,
+  "last_processed_candle": 1797291000,
   "position_side": "flat",
   "entry_price": null,
   "contracts": 0,
@@ -7,5 +7,5 @@
   "active_tp1": null,
   "tp1_hit": false,
   "last_loss_candle": 0,
-  "last_4h_candle": 1797264000
+  "last_4h_candle": 1797278400
 }
