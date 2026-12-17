@@ -98,6 +98,8 @@ class Config:
     rsi10_len: int = int(os.getenv("RSI10_LEN", "10"))
     rsi_ma_len: int = int(os.getenv("RSI_MA_LEN", "50"))
     pb_adx_min: float = float(os.getenv("PB_ADX_MIN", "25.0"))
+    use_long_brk: bool = _env_bool("USE_LONG_BRK", True)
+    brk_len: int = int(os.getenv("BRK_LEN", "20"))
 
     # 2. Regime & Anti-Chase Guards
     use_adx: bool = _env_bool("USE_ADX", True)
@@ -330,6 +332,9 @@ def evaluate_v8_signals(
         or ((close - last_sup) >= atr_val * cfg.sr_buf_atr)
     )
 
+    pd_high = float(d1.iloc[-1]["high"])
+    pd_low = float(d1.iloc[-1]["low"])
+
     mac_bull = (not cfg.use_macro) or (mac_close > mac_ema)
     mac_bear = (not cfg.use_macro) or (mac_close < mac_ema)
     adx_ok = (not cfg.use_adx) or (adx_val >= cfg.adx_min)
@@ -338,11 +343,41 @@ def evaluate_v8_signals(
         abs(close - float(curr["dema30"])) <= atr_val * cfg.max_dist_atr
         and (high - low) <= atr_val * cfg.max_bar_atr
     )
+    brk_chase_ok = (not cfg.use_anti_chase) or (
+        abs(close - float(curr["dema30"])) <= atr_val * (cfg.max_dist_atr * 1.45)
+        and (high - low) <= atr_val * (cfg.max_bar_atr * 1.4)
+    )
 
     x_up = bool(prev["ema9"] <= prev["dema30"] and curr["ema9"] > curr["dema30"])
     x_dn = bool(prev["ema9"] >= prev["dema30"] and curr["ema9"] < curr["dema30"])
     r_up = bool(prev["rsi10"] <= prev["rsi10_ema"] and curr["rsi10"] > curr["rsi10_ema"])
     r_dn = bool(prev["rsi10"] >= prev["rsi10_ema"] and curr["rsi10"] < curr["rsi10_ema"])
+
+    # v8.2 Pro Long Breakout Engine (20-bar Donchian High / Swing Res / Weekly R1)
+    prev_close = float(prev["close"])
+    donch_hi = float(df["high"].iloc[-cfg.brk_len - 1 : -1].max()) if len(df) > cfg.brk_len + 2 else high
+    prev_donch_hi = float(df["high"].iloc[-cfg.brk_len - 2 : -2].max()) if len(df) > cfg.brk_len + 3 else donch_hi
+    x_donch_up = bool(prev_close <= prev_donch_hi and close > donch_hi)
+    x_res_up = bool(last_res is not None and prev_close <= last_res and close > last_res)
+    x_r1_up = bool(prev_close <= piv_r1 and close > piv_r1)
+    long_brk = bool(
+        cfg.use_long_brk
+        and float(curr["ema9"]) > float(curr["dema30"])
+        and close > float(curr["sma50"])
+        and (x_donch_up or x_res_up or x_r1_up)
+    )
+
+    # Nearest Major Resistance above & Support below (for 30m Telegram HUD)
+    res_candidates = [("W-R2", piv_r2), ("W-R1", piv_r1), ("W-P", piv_p), ("PDH", pd_high)]
+    sup_candidates = [("W-S2", piv_s2), ("W-S1", piv_s1), ("W-P", piv_p), ("PDL", pd_low)]
+    if last_res is not None:
+        res_candidates.append(("Swing", float(last_res)))
+    if last_sup is not None:
+        sup_candidates.append(("Swing", float(last_sup)))
+    above = [(tag, val) for tag, val in res_candidates if val > close]
+    below = [(tag, val) for tag, val in sup_candidates if val < close]
+    near_res_tag, near_res = min(above, key=lambda x: x[1]) if above else ("—", 0.0)
+    near_sup_tag, near_sup = max(below, key=lambda x: x[1]) if below else ("—", 0.0)
 
     l_trig = x_up or (cfg.use_pullback and adx_val >= cfg.pb_adx_min and curr["ema9"] > curr["dema30"] and r_up)
     s_trig = x_dn or (cfg.use_pullback and adx_val >= cfg.pb_adx_min and curr["ema9"] < curr["dema30"] and r_dn)
@@ -374,6 +409,12 @@ def evaluate_v8_signals(
         "adx_ok": adx_ok,
         "vol_ok": vol_ok,
         "chase_ok": chase_ok,
+        "brk_chase_ok": brk_chase_ok,
+        "long_brk": long_brk,
+        "near_res_tag": near_res_tag,
+        "near_res": near_res,
+        "near_sup_tag": near_sup_tag,
+        "near_sup": near_sup,
         "x_up": x_up,
         "x_dn": x_dn,
         "l_trig": bool(l_trig),
@@ -643,7 +684,11 @@ class EthQuantV8Bot:
         cool_ok = (not self.cfg.use_cooldown) or (bars_since_loss > self.cfg.cooldown_bars)
 
         guards = sig["adx_ok"] and sig["vol_ok"] and sig["chase_ok"] and cool_ok
-        enter_long = sig["l_trig"] and sig["mac_bull"] and sig["close"] > sig["sma50"] and sig["sr_long_ok"] and guards
+        brk_guards = sig["adx_ok"] and sig["vol_ok"] and sig["brk_chase_ok"] and cool_ok
+        enter_long_normal = sig["l_trig"] and sig["mac_bull"] and sig["close"] > sig["sma50"] and sig["sr_long_ok"] and guards
+        enter_long_brk = sig["long_brk"] and sig["mac_bull"] and brk_guards
+        enter_long = enter_long_normal or enter_long_brk
+        sig["entry_tag"] = "LONG BREAKOUT (v8.2 BRK)" if (enter_long_brk and not enter_long_normal) else "v8.2 Pro"
         enter_short = (
             self.cfg.enable_shorts
             and sig["s_trig"]
@@ -746,11 +791,14 @@ class EthQuantV8Bot:
             struct_ok = (sig["close"] > sig["sma50"]) if sig["mac_bull"] else (sig["close"] < sig["sma50"])
             gates_passed = sum([True, fast_ok, struct_ok, bool(sig["adx_ok"]), bool(sig["vol_ok"]), bool(sig["chase_ok"])])
             ist_str = datetime.fromtimestamp(candle_time + 1800, tz=timezone(timedelta(hours=5, minutes=30))).strftime("%d %b %I:%M %p IST")
+            res_line = f"{sig['near_res_tag']} ${sig['near_res']:,.2f}" if sig.get("near_res", 0) > 0 else "—"
+            sup_line = f"{sig['near_sup_tag']} ${sig['near_sup']:,.2f}" if sig.get("near_sup", 0) > 0 else "—"
             self.tg.send(
-                f"⏱ <b>30m Close — {self.cfg.symbol}</b> ({ist_str})\n"
+                f"⏱ <b>30m Close — {self.cfg.symbol} (v8.2)</b> ({ist_str})\n"
                 f"Price: <b>${sig['close']:,.2f}</b> (H: ${sig['high']:,.2f} | L: ${sig['low']:,.2f})\n"
                 f"1D Macro: <b>{bias_str}</b> (1D EMA50: ${sig['mac_ema']:,.2f})\n"
                 f"ADX: <b>{sig['adx']:.1f}</b> | ATR: <b>${sig['atr']:.2f}</b> | Gates: <b>{gates_passed}/6</b>\n"
+                f"Major Res: <b>{res_line}</b> | Sup: <b>{sup_line}</b>\n"
                 f"Position: <code>{self.state['position_side'].upper()}</code>"
             )
 
