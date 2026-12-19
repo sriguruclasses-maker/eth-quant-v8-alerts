@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """
-Delta Exchange India — ETH Quant v8 Bot + Free Telegram Phone Alerts
-====================================================================
-1-to-1 Python replica of the profitable TradingView `ETH Quant v8` strategy:
-  • Daily (1D) 50-EMA Macro Filter (non-repainting closed daily bar)
+Delta Exchange India — ETH Quant v8.3 Pro Bot + Free Telegram Phone Alerts
+==========================================================================
+1-to-1 Python replica of the champion TradingView `ETH Quant v8.3 Pro` strategy:
+  • 4-Hour (4H) 50-EMA Macro Filter (non-repainting closed 4H bar)
+  • Dual Champion Engines: Short v8 (Cross/Pullback) + Long BRK (20-bar/Swing/W-R1 Breakout); Long v8 OFF
   • 30m Engine: EMA 9, DEMA 30, MA 50 + RSI-10/EMA-50 Pullback (ADX >= 25)
   • Regime Guards: ADX(14) >= 22 + ATR Volatility Regime (>= 0.85x 50-ATR avg)
   • Over-Extension Guard (blocks chasing stretched candles)
@@ -88,9 +89,10 @@ class Config:
     tg_token: str = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     tg_chat_id: str = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 
-    # 1. Macro Trend & 30m Entry Engine (v8 Defaults)
+    # 1. Macro Trend & 30m Entry Engine (v8.3 Pro Champion Defaults)
     use_macro: bool = _env_bool("USE_MACRO", True)
-    macro_len: int = int(os.getenv("MACRO_LEN", "50"))          # Daily 50-EMA
+    macro_tf: str = os.getenv("MACRO_TF", "4h").strip().lower() # 4H 50-EMA Macro (v8.3 Pro)
+    macro_len: int = int(os.getenv("MACRO_LEN", "50"))          # 4H 50-EMA
     ema9_len: int = int(os.getenv("EMA9_LEN", "9"))
     dema30_len: int = int(os.getenv("DEMA30_LEN", "30"))
     sma50_len: int = int(os.getenv("SMA50_LEN", "50"))
@@ -98,7 +100,8 @@ class Config:
     rsi10_len: int = int(os.getenv("RSI10_LEN", "10"))
     rsi_ma_len: int = int(os.getenv("RSI_MA_LEN", "50"))
     pb_adx_min: float = float(os.getenv("PB_ADX_MIN", "25.0"))
-    use_long_brk: bool = _env_bool("USE_LONG_BRK", True)
+    use_long_v8: bool = _env_bool("USE_LONG_V8", False)         # OFF in v8.3 Pro (cuts -$438 drag)
+    use_long_brk: bool = _env_bool("USE_LONG_BRK", True)        # ON in v8.3 Pro (+$576 edge)
     brk_len: int = int(os.getenv("BRK_LEN", "20"))
 
     # 2. Regime & Anti-Chase Guards
@@ -268,6 +271,7 @@ def last_confirmed_pivots(df: pd.DataFrame, left: int, right: int) -> tuple[Opti
 
 def evaluate_v8_signals(
     df_30m: pd.DataFrame,
+    df_4h: pd.DataFrame,
     df_1d: pd.DataFrame,
     df_1w: pd.DataFrame,
     cfg: Config,
@@ -283,9 +287,10 @@ def evaluate_v8_signals(
     df["adx"] = compute_adx(df, cfg.adx_len)
 
     d1 = df_1d.copy()
-    d1["macro_ema"] = ema(d1["close"], cfg.macro_len)
-    mac_close = float(d1.iloc[-1]["close"])
-    mac_ema = float(d1.iloc[-1]["macro_ema"])
+    mac_df = df_4h.copy() if (cfg.macro_tf == "4h" and len(df_4h) >= cfg.macro_len) else d1.copy()
+    mac_df["macro_ema"] = ema(mac_df["close"], cfg.macro_len)
+    mac_close = float(mac_df.iloc[-1]["close"])
+    mac_ema = float(mac_df.iloc[-1]["macro_ema"])
 
     # Weekly Traditional Pivots from last confirmed closed weekly bar
     w_last = df_1w.iloc[-1]
@@ -353,7 +358,7 @@ def evaluate_v8_signals(
     r_up = bool(prev["rsi10"] <= prev["rsi10_ema"] and curr["rsi10"] > curr["rsi10_ema"])
     r_dn = bool(prev["rsi10"] >= prev["rsi10_ema"] and curr["rsi10"] < curr["rsi10_ema"])
 
-    # v8.2 Pro Long Breakout Engine (20-bar Donchian High / Swing Res / Weekly R1)
+    # v8.3 Pro Long Breakout Engine (20-bar Donchian High / Swing Res / Weekly R1)
     prev_close = float(prev["close"])
     donch_hi = float(df["high"].iloc[-cfg.brk_len - 1 : -1].max()) if len(df) > cfg.brk_len + 2 else high
     prev_donch_hi = float(df["high"].iloc[-cfg.brk_len - 2 : -2].max()) if len(df) > cfg.brk_len + 3 else donch_hi
@@ -562,7 +567,7 @@ class EthQuantV8Bot:
         self.state = load_state(cfg.state_file)
         self.product_id = self.client.get_product_id(cfg.symbol)
         self.logger.info(
-            "ETH Quant v8 Ready | ENV=%s | DRY_RUN=%s | Symbol=%s (id=%s) | Telegram=%s",
+            "ETH Quant v8.3 Pro Ready | ENV=%s | DRY_RUN=%s | Symbol=%s (id=%s) | Telegram=%s",
             cfg.env,
             cfg.dry_run,
             cfg.symbol,
@@ -615,15 +620,15 @@ class EthQuantV8Bot:
         icon = "🟢" if side == "long" else "🔴"
         now_ist = datetime.now(IST).strftime("%d %b %Y, %I:%M %p IST")
         msg = (
-            f"{icon} <b>ETH Quant v8 — {side.upper()} SIGNAL</b>\n"
-            f"Mode: <code>{self._mode_tag()}</code>\n"
+            f"{icon} <b>ETH Quant v8.3 Pro — {side.upper()} SIGNAL</b>\n"
+            f"Engine: <b>{sig.get('entry_tag', 'v8.3 Pro')}</b> | Mode: <code>{self._mode_tag()}</code>\n"
             f"Time: {now_ist}\n"
             f"Symbol: <b>{self.cfg.symbol} (30m)</b>\n"
             f"Entry Price: <b>${close:,.2f}</b>\n"
             f"1% Risk Size: <b>{sig['qty_eth']} ETH</b> ({contracts} contracts)\n"
             f"Stop Loss (2.8x ATR): <b>${sl:,.2f}</b>\n"
             f"TP1 50% (2.5x ATR): <b>{'$' + f'{tp1:,.2f}' if tp1 else 'OFF'}</b>\n"
-            f"Macro 1D EMA50: {'BULL' if sig['mac_bull'] else 'BEAR'} (${sig['mac_ema']:,.2f}) | ADX: {sig['adx']:.1f}"
+            f"Macro 4H EMA50: {'BULL' if sig['mac_bull'] else 'BEAR'} (${sig['mac_ema']:,.2f}) | ADX: {sig['adx']:.1f}"
         )
         self.logger.info("%s OPEN @ %.2f | SL=%.2f | TP1=%s | Qty=%s ETH", side.upper(), close, sl, tp1, sig["qty_eth"])
         self.tg.send(msg)
@@ -659,7 +664,7 @@ class EthQuantV8Bot:
 
         icon = "✅" if pnl_pct >= 0 else "🛑"
         msg = (
-            f"{icon} <b>ETH Quant v8 — CLOSED {side.upper()}</b>\n"
+            f"{icon} <b>ETH Quant v8.3 Pro — CLOSED {side.upper()}</b>\n"
             f"Reason: {reason}\n"
             f"Exit Price: <b>${close_price:,.2f}</b> (Entry: ${entry:,.2f})\n"
             f"Move: <b>{pnl_pct:+.2f}%</b>"
@@ -669,9 +674,10 @@ class EthQuantV8Bot:
 
     def run_once(self) -> None:
         df_30m = self.client.fetch_closed_candles(self.cfg.symbol, "30m", 320)
-        df_1d = self.client.fetch_closed_candles(self.cfg.symbol, "1d", 120)
+        df_4h = self.client.fetch_closed_candles(self.cfg.symbol, "4h", 120)
+        df_1d = self.client.fetch_closed_candles(self.cfg.symbol, "1d", 30)
         df_1w = self.client.fetch_closed_candles(self.cfg.symbol, "1w", 20)
-        sig = evaluate_v8_signals(df_30m, df_1d, df_1w, self.cfg)
+        sig = evaluate_v8_signals(df_30m, df_4h, df_1d, df_1w, self.cfg)
 
         candle_time = sig["candle_time"]
         if candle_time <= self.state["last_processed_candle"]:
@@ -685,10 +691,10 @@ class EthQuantV8Bot:
 
         guards = sig["adx_ok"] and sig["vol_ok"] and sig["chase_ok"] and cool_ok
         brk_guards = sig["adx_ok"] and sig["vol_ok"] and sig["brk_chase_ok"] and cool_ok
-        enter_long_normal = sig["l_trig"] and sig["mac_bull"] and sig["close"] > sig["sma50"] and sig["sr_long_ok"] and guards
+        enter_long_normal = self.cfg.use_long_v8 and sig["l_trig"] and sig["mac_bull"] and sig["close"] > sig["sma50"] and sig["sr_long_ok"] and guards
         enter_long_brk = sig["long_brk"] and sig["mac_bull"] and brk_guards
         enter_long = enter_long_normal or enter_long_brk
-        sig["entry_tag"] = "LONG BREAKOUT (v8.2 BRK)" if (enter_long_brk and not enter_long_normal) else "v8.2 Pro"
+        sig["entry_tag"] = "LONG BREAKOUT (v8.3 BRK)" if (enter_long_brk and not enter_long_normal) else ("SHORT v8 (v8.3 Pro)" if sig["mac_bear"] else "v8.3 Pro")
         enter_short = (
             self.cfg.enable_shorts
             and sig["s_trig"]
@@ -699,7 +705,7 @@ class EthQuantV8Bot:
         )
 
         self.logger.info(
-            "30m Close=%.2f | EMA9=%.2f DEMA30=%.2f MA50=%.2f | 1D_EMA50=%.2f (%s) | ADX=%.1f ATR=%.2f | Pos=%s",
+            "30m Close=%.2f | EMA9=%.2f DEMA30=%.2f MA50=%.2f | 4H_EMA50=%.2f (%s) | ADX=%.1f ATR=%.2f | Pos=%s",
             sig["close"],
             sig["ema9"],
             sig["dema30"],
@@ -794,9 +800,9 @@ class EthQuantV8Bot:
             res_line = f"{sig['near_res_tag']} ${sig['near_res']:,.2f}" if sig.get("near_res", 0) > 0 else "—"
             sup_line = f"{sig['near_sup_tag']} ${sig['near_sup']:,.2f}" if sig.get("near_sup", 0) > 0 else "—"
             self.tg.send(
-                f"⏱ <b>30m Close — {self.cfg.symbol} (v8.2)</b> ({ist_str})\n"
+                f"⏱ <b>30m Close — {self.cfg.symbol} (v8.3 Pro)</b> ({ist_str})\n"
                 f"Price: <b>${sig['close']:,.2f}</b> (H: ${sig['high']:,.2f} | L: ${sig['low']:,.2f})\n"
-                f"1D Macro: <b>{bias_str}</b> (1D EMA50: ${sig['mac_ema']:,.2f})\n"
+                f"4H Macro: <b>{bias_str}</b> (4H EMA50: ${sig['mac_ema']:,.2f})\n"
                 f"ADX: <b>{sig['adx']:.1f}</b> | ATR: <b>${sig['atr']:.2f}</b> | Gates: <b>{gates_passed}/6</b>\n"
                 f"Major Res: <b>{res_line}</b> | Sup: <b>{sup_line}</b>\n"
                 f"Position: <code>{self.state['position_side'].upper()}</code>"
@@ -805,7 +811,6 @@ class EthQuantV8Bot:
         # 4H Candle-Close Live Price & Structure Summary (once per closed 4H candle)
         if self.cfg.send_4h_pulse:
             try:
-                df_4h = self.client.fetch_closed_candles(self.cfg.symbol, "4h", 60)
                 if len(df_4h) >= 50:
                     last_4h = df_4h.iloc[-1]
                     t4h = int(last_4h["time"])
@@ -814,14 +819,14 @@ class EthQuantV8Bot:
                         h4h = float(last_4h["high"])
                         l4h = float(last_4h["low"])
                         ema13_4h = float(df_4h["close"].ewm(span=13, adjust=False).mean().iloc[-1])
-                        ma50_4h = float(df_4h["close"].rolling(50).mean().iloc[-1])
-                        bias_4h = "BULL 🟢" if c4h > ma50_4h else "BEAR 🔴"
+                        ema50_4h = float(df_4h["close"].ewm(span=50, adjust=False).mean().iloc[-1])
+                        bias_4h = "BULL 🟢" if c4h > ema50_4h else "BEAR 🔴"
                         ist_4h = datetime.fromtimestamp(t4h + 14400, tz=timezone(timedelta(hours=5, minutes=30))).strftime("%d %b %I:%M %p IST")
                         self.tg.send(
-                            f"🕯 <b>4H Candle Close — {self.cfg.symbol}</b> ({ist_4h})\n"
+                            f"🕯 <b>4H Candle Close — {self.cfg.symbol} (v8.3 Pro)</b> ({ist_4h})\n"
                             f"4H Close: <b>${c4h:,.2f}</b> (H: ${h4h:,.2f} | L: ${l4h:,.2f})\n"
-                            f"4H EMA 13: <b>${ema13_4h:,.2f}</b> | 4H MA 50: <b>${ma50_4h:,.2f}</b>\n"
-                            f"4H Bias: <b>{bias_4h}</b> | 1D EMA 50: <b>${sig['mac_ema']:,.2f}</b>"
+                            f"4H EMA 13: <b>${ema13_4h:,.2f}</b> | 4H EMA 50: <b>${ema50_4h:,.2f}</b>\n"
+                            f"4H Macro Bias: <b>{bias_4h}</b>"
                         )
                         self.state["last_4h_candle"] = t4h
             except Exception as exc:
@@ -847,7 +852,7 @@ def main() -> None:
 
     if args.test_telegram:
         tg = TelegramNotifier(cfg.tg_token, cfg.tg_chat_id, logger)
-        ok = tg.send("✅ <b>ETH Quant v8 Bot Connected!</b>\nYour free 30m Delta Exchange India alerts are ready.")
+        ok = tg.send("✅ <b>ETH Quant v8.3 Pro Bot Connected!</b>\nYour free 30m Delta Exchange India alerts (4H Macro + Short v8 + Long BRK) are ready.")
         print("Telegram test:", "SUCCESS" if ok else "FAILED (check TELEGRAM_BOT_TOKEN & TELEGRAM_CHAT_ID in .env)")
         return
 
@@ -856,7 +861,7 @@ def main() -> None:
         bot.run_once()
         return
 
-    bot.tg.send(f"🚀 <b>ETH Quant v8 Started</b>\nMode: <code>{bot._mode_tag()}</code> | Symbol: <b>{cfg.symbol} (30m)</b>")
+    bot.tg.send(f"🚀 <b>ETH Quant v8.3 Pro Started</b>\nMode: <code>{bot._mode_tag()}</code> | Symbol: <b>{cfg.symbol} (30m)</b>")
     logger.info("Running continuously on every 30m candle close (Ctrl+C to stop)...")
     while True:
         try:
