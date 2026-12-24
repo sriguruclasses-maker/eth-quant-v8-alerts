@@ -1,11 +1,11 @@
 {
-  "last_processed_candle": 1798115400,
+  "last_processed_candle": 1798117200,
   "position_side": "long",
   "entry_price": 1553.55,
-  "contracts": 388,
-  "active_sl": 1546.27,
+  "contracts": 194,
+  "active_sl": 1555.88,
   "active_tp1": 1576.57,
-  "tp1_hit": false,
+  "tp1_hit": true,
   "last_loss_candle": 0,
   "last_4h_candle": 1798099200,
   "active_tp2": null
