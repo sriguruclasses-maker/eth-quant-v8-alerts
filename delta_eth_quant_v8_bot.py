@@ -115,7 +115,7 @@ class Config:
     max_bar_atr: float = float(os.getenv("MAX_BAR_ATR", "2.2"))
 
     # 3. Support & Resistance (Weekly Traditional Pivots + Optional Swing)
-    sr_mode: str = os.getenv("SR_MODE", "Traditional Pivots").strip()
+    sr_mode: str = os.getenv("SR_MODE", "Both").strip()
     use_sr_filter: bool = _env_bool("USE_SR_FILTER", True)
     sr_buf_atr: float = float(os.getenv("SR_BUF_ATR", "0.5"))
     piv_left: int = int(os.getenv("PIV_LEFT", "10"))
@@ -138,9 +138,15 @@ class Config:
     use_cooldown: bool = _env_bool("USE_COOLDOWN", True)
     cooldown_bars: int = int(os.getenv("COOLDOWN_BARS", "4"))
 
-    # Files
+    # Mode 3 Single-Sided S&R Alerts + Firestore Sync
+    enable_sr_alerts: bool = _env_bool("ENABLE_SR_ALERTS", True)
+    sr_zone_atr: float = float(os.getenv("SR_ZONE_ATR", "0.35"))
+    sr_reset_atr: float = float(os.getenv("SR_RESET_ATR", "0.8"))
+    firebase_project_id: str = os.getenv("FIREBASE_PROJECT_ID", "eth-quant-v8").strip()
+
+    # Files (Mode 3 Clean Focus: 30m pulse OFF by default so only S&R + Entry alerts buzz!)
     state_file: Path = Path(os.getenv("STATE_FILE", "eth_quant_v8_state.json"))
-    send_30m_pulse: bool = os.getenv("SEND_30M_PULSE", "true").lower() == "true"
+    send_30m_pulse: bool = os.getenv("SEND_30M_PULSE", "false").lower() == "true"
     send_4h_pulse: bool = os.getenv("SEND_4H_PULSE", "true").lower() == "true"
     log_file: Path = Path(os.getenv("LOG_FILE", "eth_quant_v8.log"))
 
@@ -384,6 +390,28 @@ def evaluate_v8_signals(
     near_res_tag, near_res = min(above, key=lambda x: x[1]) if above else ("—", 0.0)
     near_sup_tag, near_sup = max(below, key=lambda x: x[1]) if below else ("—", 0.0)
 
+    # Single-Sided S&R Touch Detection (strictly Resistance OR Support, never both)
+    sr_tol = atr_val * cfg.sr_zone_atr
+    res_hits = []
+    for tag, lvl in [("W-R2", piv_r2), ("W-R1", piv_r1), ("PDH", pd_high)] + ([("Swing Res", float(last_res))] if last_res is not None else []) + ([("W-P", piv_p)] if piv_p > prev_close else []):
+        if lvl >= prev_close - sr_tol and high >= lvl - sr_tol:
+            res_hits.append((abs(close - lvl), tag, lvl))
+    sup_hits = []
+    for tag, lvl in [("W-S2", piv_s2), ("W-S1", piv_s1), ("PDL", pd_low)] + ([("Swing Sup", float(last_sup))] if last_sup is not None else []) + ([("W-P", piv_p)] if piv_p < prev_close else []):
+        if lvl <= prev_close + sr_tol and low <= lvl + sr_tol:
+            sup_hits.append((abs(close - lvl), tag, lvl))
+    best_res = min(res_hits, key=lambda x: x[0]) if res_hits else None
+    best_sup = min(sup_hits, key=lambda x: x[0]) if sup_hits else None
+    sr_alert: Optional[dict[str, Any]] = None
+    if best_res is not None and (best_sup is None or best_res[0] <= best_sup[0]):
+        _, r_tag, r_lvl = best_res
+        reaction = "Breakout Above" if close > r_lvl else ("Rejection" if high >= r_lvl else "Zone Touch")
+        sr_alert = {"side": "RESISTANCE", "tag": r_tag, "level": round(r_lvl, 2), "reaction": reaction}
+    elif best_sup is not None:
+        _, s_tag, s_lvl = best_sup
+        reaction = "Breakdown Below" if close < s_lvl else ("Bounce" if low <= s_lvl else "Zone Touch")
+        sr_alert = {"side": "SUPPORT", "tag": s_tag, "level": round(s_lvl, 2), "reaction": reaction}
+
     l_trig = x_up or (cfg.use_pullback and adx_val >= cfg.pb_adx_min and curr["ema9"] > curr["dema30"] and r_up)
     s_trig = x_dn or (cfg.use_pullback and adx_val >= cfg.pb_adx_min and curr["ema9"] < curr["dema30"] and r_dn)
 
@@ -420,6 +448,7 @@ def evaluate_v8_signals(
         "near_res": near_res,
         "near_sup_tag": near_sup_tag,
         "near_sup": near_sup,
+        "sr_alert": sr_alert,
         "x_up": x_up,
         "x_dn": x_dn,
         "l_trig": bool(l_trig),
@@ -551,6 +580,10 @@ def load_state(path: Path) -> dict[str, Any]:
         "active_tp2": None,
         "tp1_hit": False,
         "last_loss_candle": None,
+        "last_sr_key": "",
+        "last_sr_level": None,
+        "sr_rearmed": True,
+        "last_sr_candle": 0,
     }
 
 
@@ -577,6 +610,25 @@ class EthQuantV8Bot:
 
     def _mode_tag(self) -> str:
         return "ALERT-ONLY (DRY_RUN)" if self.cfg.dry_run else f"LIVE ({self.cfg.env.upper()})"
+
+    def _push_alert_to_firestore(self, doc_id: str, payload: dict[str, Any]) -> None:
+        if not self.cfg.firebase_project_id:
+            return
+        url = f"https://firestore.googleapis.com/v1/projects/{self.cfg.firebase_project_id}/databases/(default)/documents/eth_quant_v8_alerts/{doc_id}"
+        fields: dict[str, Any] = {}
+        for k, v in payload.items():
+            if isinstance(v, bool):
+                fields[k] = {"booleanValue": v}
+            elif isinstance(v, int):
+                fields[k] = {"integerValue": str(v)}
+            elif isinstance(v, float):
+                fields[k] = {"doubleValue": v}
+            elif v is not None:
+                fields[k] = {"stringValue": str(v)}
+        try:
+            requests.patch(url, json={"fields": fields}, timeout=8)
+        except Exception as exc:
+            self.logger.debug("Firestore alert sync skipped: %s", exc)
 
     def _sync_orders(self, side: str, total_qty: int, sl: float, tp1: Optional[float], tp1_hit: bool) -> None:
         if self.cfg.dry_run or total_qty <= 0:
@@ -789,6 +841,50 @@ class EthQuantV8Bot:
                 self._open_position("long", sig)
             elif enter_short and sig["contracts"] > 0:
                 self._open_position("short", sig)
+
+        # Mode 3 Single-Sided S&R Touch Alert with Smart Zone-Exit Reset (0.8x ATR re-arm)
+        last_sr_level = self.state.get("last_sr_level")
+        if last_sr_level is not None and abs(sig["close"] - float(last_sr_level)) >= sig["atr"] * self.cfg.sr_reset_atr:
+            self.state["sr_rearmed"] = True
+        sr_alert = sig.get("sr_alert")
+        if self.cfg.enable_sr_alerts and sr_alert:
+            sr_key = f"{sr_alert['side']}:{sr_alert['tag']}"
+            if sr_key != self.state.get("last_sr_key", "") or bool(self.state.get("sr_rearmed", True)):
+                ist_sr = datetime.fromtimestamp(candle_time + 1800, tz=IST).strftime("%d %b %I:%M %p IST")
+                is_res = sr_alert["side"] == "RESISTANCE"
+                icon = "🔴" if is_res else "🟢"
+                bias_str = "BULL 🟢" if sig["mac_bull"] else "BEAR 🔴"
+                title_txt = f"ETH Quant v8.3 Pro — {sr_alert['side']} ALERT ({sr_alert['tag']})"
+                self.tg.send(
+                    f"{icon} <b>{sr_alert['side']} ALERT — {self.cfg.symbol}</b> ({ist_sr})\n"
+                    f"Level: <b>{sr_alert['tag']} (${sr_alert['level']:,.2f})</b>\n"
+                    f"Price: <b>${sig['close']:,.2f}</b> (H: ${sig['high']:,.2f} | L: ${sig['low']:,.2f})\n"
+                    f"Status: <b>{sr_alert['reaction']}</b> | 4H Macro: <b>{bias_str}</b>"
+                )
+                self._push_alert_to_firestore(
+                    f"sr_{candle_time}",
+                    {
+                        "type": "SR",
+                        "ts": int(candle_time + 1800),
+                        "timeLabel": ist_sr,
+                        "title": title_txt,
+                        "side": sr_alert["side"],
+                        "price": float(sig["close"]),
+                        "high": float(sig["high"]),
+                        "low": float(sig["low"]),
+                        "macro": "BULL" if sig["mac_bull"] else "BEAR",
+                        "macroVal": float(sig["mac_ema"]),
+                        "adx": float(sig["adx"]),
+                        "atr": float(sig["atr"]),
+                        "srTag": sr_alert["tag"],
+                        "srLevel": float(sr_alert["level"]),
+                        "srReaction": sr_alert["reaction"],
+                    },
+                )
+                self.state["last_sr_key"] = sr_key
+                self.state["last_sr_level"] = float(sr_alert["level"])
+                self.state["sr_rearmed"] = False
+                self.state["last_sr_candle"] = candle_time
 
         # 30m Candle-Close Live Price Pulse
         if self.cfg.send_30m_pulse:
