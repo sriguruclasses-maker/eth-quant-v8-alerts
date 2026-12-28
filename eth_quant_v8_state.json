@@ -1,5 +1,5 @@
 {
-  "last_processed_candle": 1798489800,
+  "last_processed_candle": 1798491600,
   "position_side": "flat",
   "entry_price": null,
   "contracts": 0,
@@ -12,5 +12,5 @@
   "last_sr_key": "RESISTANCE:Swing Res",
   "last_sr_level": 1551.95,
   "sr_rearmed": false,
-  "last_sr_candle": 1798488000
+  "last_sr_candle": 1798491600
 }
