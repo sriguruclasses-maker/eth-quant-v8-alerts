@@ -1,5 +1,5 @@
 {
-  "last_processed_candle": 1798470000,
+  "last_processed_candle": 1798471800,
   "position_side": "flat",
   "entry_price": null,
   "contracts": 0,
@@ -7,10 +7,10 @@
   "active_tp1": null,
   "tp1_hit": false,
   "last_loss_candle": 1798203600,
-  "last_4h_candle": 1798444800,
+  "last_4h_candle": 1798459200,
   "active_tp2": null,
   "last_sr_key": "RESISTANCE:W-P",
   "last_sr_level": 1549.33,
   "sr_rearmed": false,
-  "last_sr_candle": 1798470000
+  "last_sr_candle": 1798471800
 }
