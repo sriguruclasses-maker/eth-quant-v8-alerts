@@ -1,16 +1,16 @@
 {
-  "last_processed_candle": 1798673400,
-  "position_side": "flat",
-  "entry_price": null,
-  "contracts": 0,
-  "active_sl": null,
-  "active_tp1": null,
+  "last_processed_candle": 1798675200,
+  "position_side": "long",
+  "entry_price": 1615.1,
+  "contracts": 274,
+  "active_sl": 1578.64,
+  "active_tp1": 1647.65,
   "tp1_hit": false,
   "last_loss_candle": 1798651800,
   "last_4h_candle": 1798660800,
   "active_tp2": null,
-  "last_sr_key": "RESISTANCE:Swing Res",
-  "last_sr_level": 1597.85,
+  "last_sr_key": "RESISTANCE:PDH",
+  "last_sr_level": 1602.6,
   "sr_rearmed": false,
-  "last_sr_candle": 1798673400
+  "last_sr_candle": 1798675200
 }
