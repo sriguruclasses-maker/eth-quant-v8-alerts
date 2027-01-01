@@ -1,5 +1,5 @@
 {
-  "last_processed_candle": 1798840800,
+  "last_processed_candle": 1798842600,
   "position_side": "flat",
   "entry_price": null,
   "contracts": 0,
@@ -12,5 +12,5 @@
   "last_sr_key": "SUPPORT:PDL",
   "last_sr_level": 1576.85,
   "sr_rearmed": false,
-  "last_sr_candle": 1798837200
+  "last_sr_candle": 1798842600
 }
